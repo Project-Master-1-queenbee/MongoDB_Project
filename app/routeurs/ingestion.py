@@ -22,6 +22,25 @@ from app.redis_client import publier_alerte
 
 routeur = APIRouter(prefix="/ingestion", tags=["Ingestion & Contrôle Qualité"])
 
+# Cache mémoire : ruche_id -> (id_site, pays) pour éviter de relire PostgreSQL à chaque lot
+_cache_ruches: dict[str, tuple[str, str]] | None = None
+
+
+def obtenir_cache_ruches(session: Session) -> dict[str, tuple[str, str]]:
+    global _cache_ruches
+    if _cache_ruches is None:
+        sites = {s.id: s.pays for s in session.exec(select(SiteTable)).all()}
+        _cache_ruches = {
+            r.id: (r.id_site, sites.get(r.id_site, "Sénégal"))
+            for r in session.exec(select(RucheTable)).all()
+        }
+    return _cache_ruches
+
+
+def invalider_cache_ruches() -> None:
+    global _cache_ruches
+    _cache_ruches = None
+
 
 class LotIngestion(BaseModel):
     type: Literal["hive", "inspection", "measure"]
@@ -96,12 +115,14 @@ def ingerer_hives(documents: list[dict], session: Session, mongo_db: Database, r
         )
 
     session.commit()
+    if valides:
+        invalider_cache_ruches()
     seed_recolte_demo(session)
     return len(valides), doublons
 
 
 def ingerer_inspections(documents: list[dict], session: Session, mongo_db: Database, rejets: list):
-    site_par_ruche = {r.id: r.id_site for r in session.exec(select(RucheTable)).all()}
+    ruches_info = obtenir_cache_ruches(session)
     acceptes = 0
     doublons = 0
 
@@ -114,7 +135,7 @@ def ingerer_inspections(documents: list[dict], session: Session, mongo_db: Datab
         except ValidationError:
             ajouter_rejet(rejets, "inspections", "Format inspection invalide", doc)
             continue
-        if insp.ruche_id not in site_par_ruche:
+        if insp.ruche_id not in ruches_info:
             ajouter_rejet(rejets, "inspections", f"Ruche {insp.ruche_id} inconnue", doc)
             continue
 
@@ -144,7 +165,7 @@ def ingerer_inspections(documents: list[dict], session: Session, mongo_db: Datab
             acceptes += 1
             if insp.etat == "critique":
                 publier_alerte(
-                    site=site_par_ruche[insp.ruche_id],
+                    site=ruches_info[insp.ruche_id][0],
                     ruche_id=insp.ruche_id,
                     type_alerte="inspection_critique",
                     message=f"Inspection critique détectée sur la ruche {insp.ruche_id}",
@@ -154,8 +175,7 @@ def ingerer_inspections(documents: list[dict], session: Session, mongo_db: Datab
 
 
 def ingerer_mesures(documents: list[dict], session: Session, mongo_db: Database, rejets: list):
-    sites = {s.id: s.pays for s in session.exec(select(SiteTable)).all()}
-    pays_ruche = {r.id: sites.get(r.id_site, "Sénégal") for r in session.exec(select(RucheTable)).all()}
+    ruches_info = obtenir_cache_ruches(session)
 
     vus = set()
     a_inserer = []
@@ -170,7 +190,7 @@ def ingerer_mesures(documents: list[dict], session: Session, mongo_db: Database,
         except ValidationError:
             ajouter_rejet(rejets, "measures", "Format mesure invalide", doc)
             continue
-        if m.ruche_id not in pays_ruche:
+        if m.ruche_id not in ruches_info:
             ajouter_rejet(rejets, "measures", f"Ruche {m.ruche_id} inconnue", doc)
             continue
         if (m.ruche_id, m.date) in vus:
@@ -180,7 +200,7 @@ def ingerer_mesures(documents: list[dict], session: Session, mongo_db: Database,
         vus.add((m.ruche_id, m.date))
 
         valide, motif = verifier_coherence_mesure(
-            m.temperature, m.humidite, m.poids_kg, m.date, pays_ruche[m.ruche_id]
+            m.temperature, m.humidite, m.poids_kg, m.date, ruches_info[m.ruche_id][1]
         )
         if not valide:
             ajouter_rejet(rejets, "measures", motif, doc)

@@ -49,6 +49,11 @@ services:
       MONGO_URI: mongodb://queenbee-mongodb:27017
       MONGO_DB: queenbee
       REDIS_URL: redis://:${REDIS_PASSWORD:-queenbee_redis}@queenbee-redis:6379/0
+      API_URL: http://127.0.0.1:8000
+      DATA_DIR: /app/Data
+    volumes:
+      - ./Data:/app/Data:ro
+      - ./scripts:/app/scripts:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -58,20 +63,14 @@ services:
         condition: service_healthy
       queenbee-redis:
         condition: service_healthy
-
-  queenbee-loader:
-    build: .
-    container_name: queenbee-loader
-    environment:
-      API_URL: http://queenbee-api:8000
-      DATA_DIR: /app/Data
-    volumes:
-      - ./Data:/app/Data:ro
-      - ./scripts:/app/scripts:ro
-    depends_on:
-      - queenbee-api
-    command: ["uv", "run", "--no-dev", "python", "scripts/ingest_data.py"]
-    restart: "no"
+    command: >
+      sh -c "
+        uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port 8000 &
+        API_PID=$$!;
+        sleep 3;
+        uv run --no-dev python /app/scripts/ingest_data.py;
+        wait $$API_PID
+      "
 
 volumes:
   postgres_data:

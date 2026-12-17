@@ -5,7 +5,7 @@
 ```powershell
 docker compose up --build -d
 docker compose ps
-docker logs -f queenbee-loader
+docker logs -f queenbee-api
 ```
 
 ## 2. Swagger & Endpoints GET
@@ -122,5 +122,5 @@ docker exec -it api-ruches-redis redis-cli -a queenbee_redis LLEN alertes:histor
 ```powershell
 docker compose down -v
 docker compose up --build -d
-docker logs -f queenbee-loader
+docker logs -f queenbee-api
 ```
