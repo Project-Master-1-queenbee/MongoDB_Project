@@ -1,37 +1,48 @@
+from contextlib import asynccontextmanager
 import logging
 
+from dotenv import load_dotenv
 from fastapi import FastAPI
-from app.routeurs import ruches, sites, mesures, alertes
-from app.erreurs import (
-    ChocThermique,
-    RucheIntrouvable,
-    SiteInconnu,
-    TrameRejouee,
-    gerer_choc_thermique,
-    gerer_ruche_introuvable,
-    gerer_site_inconnu,
-    gerer_trame_rejouee,
-)
+
+load_dotenv()
+
+from app.database import init_db
+from app.mongo import fermer_mongo, init_mongo
+from app.redis_client import fermer_redis
+from app.routeurs import alertes, ingestion, inspections, mesures, recoltes, ruches, sites, users
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 
-app = FastAPI()
 
-app.include_router(ruches.routeur)
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    init_mongo()
+    yield
+    fermer_mongo()
+    fermer_redis()
+
+
+app = FastAPI(
+    title="API QueenBee",
+    description="Passerelle API QueenBee (PostgreSQL : users/sites/ruches/recoltes · MongoDB : inspections/measures · Redis : alertes)",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.include_router(ingestion.routeur)
 app.include_router(sites.routeur)
+app.include_router(ruches.routeur)
+app.include_router(users.routeur)
+app.include_router(recoltes.routeur)
+app.include_router(inspections.routeur)
 app.include_router(mesures.routeur)
 app.include_router(alertes.routeur)
 
-## Erreurs
-app.add_exception_handler(RucheIntrouvable, gerer_ruche_introuvable)
-app.add_exception_handler(SiteInconnu, gerer_site_inconnu)
-app.add_exception_handler(TrameRejouee, gerer_trame_rejouee)
-app.add_exception_handler(ChocThermique, gerer_choc_thermique)
 
-
-@app.get("/", tags=["EndPoint"])
+@app.get("/", tags=["Système"])
 def sante():
-    return {"statut": "API Marche bien"}
+    return {"statut": "API QueenBee opérationnelle"}

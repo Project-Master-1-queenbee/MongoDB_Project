@@ -1,18 +1,26 @@
 from fastapi import APIRouter
+from pydantic import BaseModel
 
-from app.donnees import ALERTES
-from app.modeles import Alerte
+from app.redis_client import lister_alertes_redis, publier_alerte
 
-routeur = APIRouter(prefix="/alertes", tags=["Alertes"])
+routeur = APIRouter(prefix="/alertes", tags=["Alertes (Redis)"])
 
 
-@routeur.get("", response_model=list[Alerte])
-def lister_alertes(id_ruche: str | None = None, categorie: str | None = None):
-    resultat = []
-    for alerte in ALERTES:
-        if id_ruche is not None and alerte.id_ruche != id_ruche:
-            continue
-        if categorie is not None and alerte.type != categorie:
-            continue
-        resultat.append(alerte)
-    return resultat
+class AlerteInput(BaseModel):
+    site: str
+    ruche_id: str
+    type: str = "inspection_critique"
+    message: str
+
+
+@routeur.get("/all")
+def lister_toutes_les_alertes():
+    """Renvoie les dernières alertes stockées dans Redis (TTL 24 h, sans aucun input)."""
+    alertes = lister_alertes_redis()
+    return {"total": len(alertes), "alertes": alertes}
+
+
+@routeur.post("", status_code=201, include_in_schema=False)
+def envoyer_alerte(alerte: AlerteInput):
+    """Publie une alerte en temps réel sur le canal Redis `alertes:<site>`."""
+    return publier_alerte(alerte.site, alerte.ruche_id, alerte.type, alerte.message)

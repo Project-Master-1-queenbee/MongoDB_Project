@@ -1,8 +1,9 @@
+from datetime import datetime
 import pytest
 
 from app.analyse import controler_ecart_thermique
-from app.donnees import MESURES
 from app.erreurs import ChocThermique
+from app.modeles import MesureTable
 from tests.outils import client, mesure_valide
 
 
@@ -79,10 +80,22 @@ def test_filtre_alertes_temperature():
 
 
 def test_exception_choc_thermique():
-    releve_1 = mesure_valide(horodatage="2027-03-14T08:00:00Z", temps_interne_c=30.0)
-    releve_2 = mesure_valide(horodatage="2027-03-14T09:00:00Z", temps_interne_c=43.0)
-    client.post("/mesures", json=releve_1)
-    client.post("/mesures", json=releve_2)
+    releve_1 = MesureTable(
+        id_ruche="SN-CASA-014",
+        horodatage=datetime(2027, 3, 14, 8, 0),
+        poids_kg=34.2,
+        temps_interne_c=30.0,
+        humidite=58,
+        batterie_pct=91,
+    )
+    releve_2 = MesureTable(
+        id_ruche="SN-CASA-014",
+        horodatage=datetime(2027, 3, 14, 9, 0),
+        poids_kg=34.2,
+        temps_interne_c=43.0,
+        humidite=58,
+        batterie_pct=91,
+    )
 
     with pytest.raises(ChocThermique):
-        controler_ecart_thermique(MESURES[-1], MESURES[-2])
+        controler_ecart_thermique(releve_2, releve_1)

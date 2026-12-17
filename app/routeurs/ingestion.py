@@ -1,0 +1,248 @@
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ValidationError
+from pymongo import DESCENDING
+from pymongo.database import Database
+from pymongo.errors import BulkWriteError
+from sqlmodel import Session, select
+
+from app.coherence import contient_operateur_mongo, verifier_coherence_mesure
+from app.database import determiner_climat, get_session, seed_recolte_demo
+from app.modeles import (
+    HiveImportInput,
+    InspectionInput,
+    MeasureInput,
+    RucheTable,
+    SiteTable,
+)
+from app.mongo import get_mongo_db
+from app.redis_client import publier_alerte
+
+routeur = APIRouter(prefix="/ingestion", tags=["Ingestion & Contrôle Qualité"])
+
+
+class LotIngestion(BaseModel):
+    type: Literal["hive", "inspection", "measure"]
+    documents: list[dict[str, Any]]
+
+
+def ajouter_rejet(rejets: list, collection: str, motif: str, doc: dict):
+    rejets.append(
+        {
+            "collection": collection,
+            "motif": motif,
+            "document": doc,
+            "date_rejet": datetime.now(timezone.utc),
+        }
+    )
+
+
+def ingerer_hives(documents: list[dict], session: Session, mongo_db: Database, rejets: list):
+    sites_vus = {s.id for s in session.exec(select(SiteTable)).all()}
+    ruches_vues = {r.id for r in session.exec(select(RucheTable)).all()}
+    valides = []
+    doublons = 0
+
+    for doc in documents:
+        if contient_operateur_mongo(doc):
+            ajouter_rejet(rejets, "hives", "Clé '$' interdite", doc)
+            continue
+        try:
+            hive = HiveImportInput(**doc)
+        except ValidationError:
+            ajouter_rejet(rejets, "hives", "Format ruche invalide", doc)
+            continue
+        if hive.code in ruches_vues:
+            doublons += 1
+            ajouter_rejet(rejets, "hives", f"Doublon ruche {hive.code}", doc)
+            continue
+        ruches_vues.add(hive.code)
+        valides.append(hive)
+
+    # 1. Créer les sites d'abord (clé étrangère)
+    for hive in valides:
+        if hive.site not in sites_vus:
+            session.add(
+                SiteTable(
+                    id=hive.site,
+                    nom=hive.site.split("-", 1)[-1],
+                    pays=hive.pays,
+                    climat=determiner_climat(hive.pays),
+                )
+            )
+            sites_vus.add(hive.site)
+    session.flush()
+
+    # 2. Créer les ruches dans PostgreSQL + copie dans MongoDB
+    for hive in valides:
+        lon, lat = hive.position.get("coordinates", [0.0, 0.0])
+        session.add(
+            RucheTable(
+                id=hive.code,
+                id_site=hive.site,
+                espece=hive.espece,
+                actif=hive.actif,
+                longitude=float(lon),
+                latitude=float(lat),
+                tags=",".join(hive.tags),
+            )
+        )
+        mongo_db.hives.update_one(
+            {"_id": hive.code},
+            {"$setOnInsert": {"_id": hive.code, **hive.model_dump()}},
+            upsert=True,
+        )
+
+    session.commit()
+    seed_recolte_demo(session)
+    return len(valides), doublons
+
+
+def ingerer_inspections(documents: list[dict], session: Session, mongo_db: Database, rejets: list):
+    site_par_ruche = {r.id: r.id_site for r in session.exec(select(RucheTable)).all()}
+    acceptes = 0
+    doublons = 0
+
+    for doc in documents:
+        if contient_operateur_mongo(doc):
+            ajouter_rejet(rejets, "inspections", "Clé '$' interdite", doc)
+            continue
+        try:
+            insp = InspectionInput(**doc)
+        except ValidationError:
+            ajouter_rejet(rejets, "inspections", "Format inspection invalide", doc)
+            continue
+        if insp.ruche_id not in site_par_ruche:
+            ajouter_rejet(rejets, "inspections", f"Ruche {insp.ruche_id} inconnue", doc)
+            continue
+
+        id_doc = insp.id or f"{insp.ruche_id}_{insp.date.isoformat()}"
+        maintenant = datetime.now(timezone.utc)
+        res = mongo_db.inspections.update_one(
+            {"_id": id_doc},
+            {
+                "$setOnInsert": {
+                    "ruche_id": insp.ruche_id,
+                    "date": insp.date,
+                    "etat": insp.etat,
+                    "observations": insp.observations,
+                    "version": 1,
+                    "auteur": insp.auteur,
+                    "origine": insp.origine,
+                    "cree_le": maintenant,
+                    "modifie_le": maintenant,
+                }
+            },
+            upsert=True,
+        )
+        if res.upserted_id is None:
+            doublons += 1
+            ajouter_rejet(rejets, "inspections", f"Doublon inspection {id_doc}", doc)
+        else:
+            acceptes += 1
+            if insp.etat == "critique":
+                publier_alerte(
+                    site=site_par_ruche[insp.ruche_id],
+                    ruche_id=insp.ruche_id,
+                    type_alerte="inspection_critique",
+                    message=f"Inspection critique détectée sur la ruche {insp.ruche_id}",
+                )
+
+    return acceptes, doublons
+
+
+def ingerer_mesures(documents: list[dict], session: Session, mongo_db: Database, rejets: list):
+    sites = {s.id: s.pays for s in session.exec(select(SiteTable)).all()}
+    pays_ruche = {r.id: sites.get(r.id_site, "Sénégal") for r in session.exec(select(RucheTable)).all()}
+
+    vus = set()
+    a_inserer = []
+    doublons = 0
+
+    for doc in documents:
+        if contient_operateur_mongo(doc):
+            ajouter_rejet(rejets, "measures", "Clé '$' interdite", doc)
+            continue
+        try:
+            m = MeasureInput(**doc)
+        except ValidationError:
+            ajouter_rejet(rejets, "measures", "Format mesure invalide", doc)
+            continue
+        if m.ruche_id not in pays_ruche:
+            ajouter_rejet(rejets, "measures", f"Ruche {m.ruche_id} inconnue", doc)
+            continue
+        if (m.ruche_id, m.date) in vus:
+            doublons += 1
+            ajouter_rejet(rejets, "measures", "Doublon dans le lot", doc)
+            continue
+        vus.add((m.ruche_id, m.date))
+
+        valide, motif = verifier_coherence_mesure(
+            m.temperature, m.humidite, m.poids_kg, m.date, pays_ruche[m.ruche_id]
+        )
+        if not valide:
+            ajouter_rejet(rejets, "measures", motif, doc)
+            continue
+
+        a_inserer.append(m.model_dump())
+
+    acceptes = 0
+    if a_inserer:
+        try:
+            res = mongo_db.measures.insert_many(a_inserer, ordered=False)
+            acceptes = len(res.inserted_ids)
+        except BulkWriteError as err:
+            acceptes = err.details.get("nInserted", 0)
+            doublons += len(err.details.get("writeErrors", []))
+
+    return acceptes, doublons
+
+
+@routeur.post("", status_code=201, include_in_schema=False)
+def ingerer_donnees(
+    lot: LotIngestion,
+    session: Session = Depends(get_session),
+    mongo_db: Database = Depends(get_mongo_db),
+):
+    rejets = []
+
+    if lot.type == "hive":
+        acceptes, doublons = ingerer_hives(lot.documents, session, mongo_db, rejets)
+    elif lot.type == "inspection":
+        acceptes, doublons = ingerer_inspections(lot.documents, session, mongo_db, rejets)
+    else:
+        acceptes, doublons = ingerer_mesures(lot.documents, session, mongo_db, rejets)
+
+    if rejets:
+        mongo_db.rejets.insert_many(rejets, ordered=False)
+
+    return {
+        "type": lot.type,
+        "acceptes": acceptes,
+        "doublons": doublons,
+        "rejetes": len(rejets) - doublons,
+    }
+
+
+@routeur.get("/rejets/all")
+def consulter_tous_les_rejets(mongo_db: Database = Depends(get_mongo_db)):
+    docs = list(mongo_db.rejets.find().sort("date_rejet", DESCENDING))
+    for d in docs:
+        d["_id"] = str(d["_id"])
+    return {"total_rejets": len(docs), "rejets": docs}
+
+
+@routeur.get("/rejets")
+def consulter_rejets(
+    collection: str | None = None,
+    limite: int = 20,
+    mongo_db: Database = Depends(get_mongo_db),
+):
+    filtre = {"collection": collection} if collection else {}
+    total = mongo_db.rejets.count_documents(filtre)
+    docs = list(mongo_db.rejets.find(filtre).sort("date_rejet", DESCENDING).limit(limite))
+    for d in docs:
+        d["_id"] = str(d["_id"])
+    return {"total_rejets": total, "exemples": docs}

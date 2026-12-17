@@ -1,0 +1,78 @@
+services:
+  queenbee-postgres:
+    image: postgres:16-alpine
+    container_name: queenbee-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-queenbee}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-queenbee}
+      POSTGRES_DB: ${POSTGRES_DB:-queenbee}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-queenbee} -d ${POSTGRES_DB:-queenbee}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  queenbee-mongodb:
+    image: mongo:7
+    container_name: api-ruches-mongodb
+    ports:
+      - "127.0.0.1:27018:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  queenbee-redis:
+    image: redis:7-alpine
+    container_name: api-ruches-redis
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-queenbee_redis}"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-queenbee_redis}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  queenbee-api:
+    build: .
+    container_name: queenbee-api
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-queenbee}:${POSTGRES_PASSWORD:-queenbee}@queenbee-postgres:5432/${POSTGRES_DB:-queenbee}
+      MONGO_URI: mongodb://queenbee-mongodb:27017
+      MONGO_DB: queenbee
+      REDIS_URL: redis://:${REDIS_PASSWORD:-queenbee_redis}@queenbee-redis:6379/0
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      queenbee-postgres:
+        condition: service_healthy
+      queenbee-mongodb:
+        condition: service_healthy
+      queenbee-redis:
+        condition: service_healthy
+
+  queenbee-loader:
+    build: .
+    container_name: queenbee-loader
+    environment:
+      API_URL: http://queenbee-api:8000
+      DATA_DIR: /app/Data
+    volumes:
+      - ./Data:/app/Data:ro
+      - ./scripts:/app/scripts:ro
+    depends_on:
+      - queenbee-api
+    command: ["uv", "run", "--no-dev", "python", "scripts/ingest_data.py"]
+    restart: "no"
+
+volumes:
+  postgres_data:
+  mongo_data:
