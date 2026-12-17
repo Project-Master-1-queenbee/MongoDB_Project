@@ -10,6 +10,7 @@ from app.coherence import verifier_coherence_mesure
 from app.database import get_session
 from app.modeles import MeasureInput, RucheTable, SiteTable
 from app.mongo import get_mongo_db
+from app.redis_client import enregistrer_derniere_mesure, lire_derniere_mesure
 
 routeur = APIRouter(prefix="/measures", tags=["Mesures (MongoDB)"])
 
@@ -69,6 +70,7 @@ def recevoir_mesure(
         )
         raise HTTPException(status_code=409, detail="Mesure déjà enregistrée (doublon)")
     doc["_id"] = str(res.inserted_id)
+    enregistrer_derniere_mesure(mesure.ruche_id, doc)
     return doc
 
 
@@ -161,3 +163,18 @@ def lister_rejets(limite: int = 20, mongo_db: Database = Depends(get_mongo_db)):
     for d in docs:
         d["_id"] = str(d["_id"])
     return {"total_rejets": total, "exemples": docs}
+
+
+@routeur.get("/{ruche_id}/derniere")
+def obtenir_derniere_mesure(ruche_id: str, mongo_db: Database = Depends(get_mongo_db)):
+    """Retourne la dernière mesure d'une ruche (cache Redis en priorité, sinon MongoDB)."""
+    en_cache = lire_derniere_mesure(ruche_id)
+    if en_cache is not None:
+        return {"source": "redis_cache", "mesure": en_cache}
+
+    doc = mongo_db.measures.find_one({"ruche_id": ruche_id}, sort=[("date", DESCENDING)])
+    if doc is None:
+        raise HTTPException(status_code=404, detail=f"Aucune mesure trouvée pour la ruche '{ruche_id}'")
+    doc["_id"] = str(doc["_id"])
+    enregistrer_derniere_mesure(ruche_id, doc)
+    return {"source": "mongodb", "mesure": doc}

@@ -18,6 +18,7 @@ Invoke-RestMethod "http://127.0.0.1:8000/"
 (Invoke-RestMethod "http://127.0.0.1:8000/ruches/all").Count
 Invoke-RestMethod "http://127.0.0.1:8000/recoltes/all"
 Invoke-RestMethod "http://127.0.0.1:8000/measures?limite=3"
+Invoke-RestMethod "http://127.0.0.1:8000/measures/QB-0001/derniere"
 Invoke-RestMethod "http://127.0.0.1:8000/inspections?limite=3"
 Invoke-RestMethod "http://127.0.0.1:8000/ingestion/rejets?limite=3"
 Invoke-RestMethod "http://127.0.0.1:8000/alertes/all"

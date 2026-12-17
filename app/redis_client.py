@@ -60,3 +60,23 @@ def lister_alertes_redis() -> list[dict]:
     except Exception as exc:
         journal.warning("Redis indisponible lors de la lecture des alertes : %s", exc)
         return []
+
+
+def enregistrer_derniere_mesure(ruche_id: str, mesure: dict, ttl: int = TTL_HISTORIQUE) -> None:
+    """Met en cache dans Redis la dernière mesure valide d'une ruche (TTL 24 h)."""
+    try:
+        r = get_redis()
+        r.setex(f"mesure:derniere:{ruche_id}", ttl, json.dumps(mesure, default=str, ensure_ascii=False))
+    except Exception as exc:
+        journal.warning("Redis indisponible lors de la mise en cache mesure : %s", exc)
+
+
+def lire_derniere_mesure(ruche_id: str) -> dict | None:
+    """Lit la dernière mesure d'une ruche depuis le cache Redis (ou None si absente/expirée)."""
+    try:
+        r = get_redis()
+        brut = r.get(f"mesure:derniere:{ruche_id}")
+        return json.loads(brut) if brut else None
+    except Exception as exc:
+        journal.warning("Redis indisponible lors de la lecture du cache mesure : %s", exc)
+        return None

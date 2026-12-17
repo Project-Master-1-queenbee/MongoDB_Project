@@ -18,7 +18,7 @@ from app.modeles import (
     SiteTable,
 )
 from app.mongo import get_mongo_db
-from app.redis_client import publier_alerte
+from app.redis_client import enregistrer_derniere_mesure, publier_alerte
 
 routeur = APIRouter(prefix="/ingestion", tags=["Ingestion & Contrôle Qualité"])
 
@@ -179,6 +179,7 @@ def ingerer_mesures(documents: list[dict], session: Session, mongo_db: Database,
 
     vus = set()
     a_inserer = []
+    dernieres_par_ruche: dict[str, dict] = {}
     doublons = 0
 
     for doc in documents:
@@ -206,7 +207,11 @@ def ingerer_mesures(documents: list[dict], session: Session, mongo_db: Database,
             ajouter_rejet(rejets, "measures", motif, doc)
             continue
 
-        a_inserer.append(m.model_dump())
+        mesure_dict = m.model_dump()
+        a_inserer.append(mesure_dict)
+        precedente = dernieres_par_ruche.get(m.ruche_id)
+        if precedente is None or m.date >= precedente["date"]:
+            dernieres_par_ruche[m.ruche_id] = mesure_dict
 
     acceptes = 0
     if a_inserer:
@@ -216,6 +221,9 @@ def ingerer_mesures(documents: list[dict], session: Session, mongo_db: Database,
         except BulkWriteError as err:
             acceptes = err.details.get("nInserted", 0)
             doublons += len(err.details.get("writeErrors", []))
+
+        for ruche_id, derniere in dernieres_par_ruche.items():
+            enregistrer_derniere_mesure(ruche_id, derniere)
 
     return acceptes, doublons
 
