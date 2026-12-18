@@ -8,8 +8,8 @@ from pymongo.database import Database
 from pymongo.errors import BulkWriteError
 from sqlmodel import Session, select
 
-from app.coherence import contient_operateur_mongo, verifier_coherence_mesure
-from app.database import determiner_climat, get_session, seed_recolte_demo
+from app.services.coherence import contient_operateur_mongo, verifier_coherence_mesure
+from app.db.postgres import determiner_climat, get_session, seed_recolte_demo
 from app.modeles import (
     HiveImportInput,
     InspectionInput,
@@ -17,8 +17,15 @@ from app.modeles import (
     RucheTable,
     SiteTable,
 )
-from app.mongo import get_mongo_db
-from app.redis_client import enregistrer_derniere_mesure, publier_alerte
+from app.db.mongo import get_mongo_db
+from app.db.redis import (
+    enregistrer_derniere_mesure,
+    enregistrer_ruche_site_redis,
+    invalider_synthese_cache,
+    maj_etat_inspection_redis,
+    maj_etat_ruche_redis,
+    publier_alerte,
+)
 
 routeur = APIRouter(prefix="/ingestion", tags=["Ingestion & Contrôle Qualité"])
 
@@ -113,6 +120,7 @@ def ingerer_hives(documents: list[dict], session: Session, mongo_db: Database, r
             {"$setOnInsert": {"_id": hive.code, **hive.model_dump()}},
             upsert=True,
         )
+        enregistrer_ruche_site_redis(hive.site, hive.code)
 
     session.commit()
     if valides:
@@ -163,9 +171,12 @@ def ingerer_inspections(documents: list[dict], session: Session, mongo_db: Datab
             ajouter_rejet(rejets, "inspections", f"Doublon inspection {id_doc}", doc)
         else:
             acceptes += 1
+            site_ruche = ruches_info[insp.ruche_id][0]
+            invalider_synthese_cache(site_ruche)
+            maj_etat_inspection_redis(insp.ruche_id, site_ruche, insp.etat)
             if insp.etat == "critique":
                 publier_alerte(
-                    site=ruches_info[insp.ruche_id][0],
+                    site=site_ruche,
                     ruche_id=insp.ruche_id,
                     type_alerte="inspection_critique",
                     message=f"Inspection critique détectée sur la ruche {insp.ruche_id}",
@@ -224,6 +235,13 @@ def ingerer_mesures(documents: list[dict], session: Session, mongo_db: Database,
 
         for ruche_id, derniere in dernieres_par_ruche.items():
             enregistrer_derniere_mesure(ruche_id, derniere)
+            maj_etat_ruche_redis(
+                ruche_id=ruche_id,
+                site=ruches_info[ruche_id][0],
+                temperature=derniere["temperature"],
+                humidite=derniere["humidite"],
+                poids=derniere.get("poids_kg"),
+            )
 
     return acceptes, doublons
 

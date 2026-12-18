@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlmodel import Session, select
 
-from app.database import get_session
+from app.db.postgres import get_session
 from app.modeles import UserReponse, UserTable
 
 routeur = APIRouter(prefix="/users", tags=["Users (PostgreSQL)"])

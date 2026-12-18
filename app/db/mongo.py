@@ -39,4 +39,6 @@ def fermer_mongo() -> None:
 
 
 def get_mongo_db() -> Database:
-    return init_mongo()
+    if _client is None:
+        return init_mongo()
+    return _client[MONGO_DB]

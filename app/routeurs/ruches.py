@@ -2,9 +2,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pymongo.database import Database
 from sqlmodel import Session, select
 
-from app.database import determiner_climat, get_session, seed_recolte_demo
+from app.db.postgres import determiner_climat, get_session, seed_recolte_demo
 from app.modeles import HiveImportInput, RucheReponse, RucheTable, SiteTable
-from app.mongo import get_mongo_db
+from app.db.mongo import get_mongo_db
 
 routeur = APIRouter(prefix="/ruches", tags=["Ruches (PostgreSQL)"])
 

@@ -97,7 +97,49 @@ $body = @"
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/ingestion" -Method Post -ContentType "application/json" -Body $body
 ```
 
-## 8. Inspection des bases
+## 8. Cache-Aside (`MISS -> HIT -> POST -> MISS`), 5 structures & Benchmark
+
+### Cache synthèse + invalidation
+
+```powershell
+(Invoke-WebRequest "http://127.0.0.1:8000/sites/SN-Thies/synthese" -UseBasicParsing).Headers["X-Cache"]
+(Invoke-WebRequest "http://127.0.0.1:8000/sites/SN-Thies/synthese" -UseBasicParsing).Headers["X-Cache"]
+```
+
+### 5 structures Redis & Top risques
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8000/alertes/structures"
+Invoke-RestMethod "http://127.0.0.1:8000/alertes/risques"
+```
+
+### Benchmark 100 GET (sans cache vs avec cache)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\benchmark_cache.py
+```
+
+## 9. Sécurité Redis (5 échecs login `429` & Rate Limiting `429`)
+
+### Blocage après 5 échecs de connexion
+
+```powershell
+1..6 | ForEach-Object {
+  try { Invoke-RestMethod -Uri "http://127.0.0.1:8000/auth/login" -Method Post -ContentType "application/json" -Body '{"email":"aminata@queenbee.org","mot_de_passe":"faux"}' }
+  catch { Write-Output "Essai $_ -> $($_.Exception.Response.StatusCode.value__)" }
+}
+```
+
+### Limitation de débit (60 req/min par IP)
+
+```powershell
+1..61 | ForEach-Object {
+  try { $null = Invoke-RestMethod "http://127.0.0.1:8000/auth/debit" }
+  catch { Write-Output "Requete $_ -> $($_.Exception.Response.StatusCode.value__)" }
+}
+```
+
+## 10. Inspection des bases
 
 ### PostgreSQL
 
@@ -116,12 +158,13 @@ docker exec -it api-ruches-mongodb mongosh queenbee --quiet --eval "['hives','in
 ```powershell
 docker exec -it api-ruches-redis redis-cli -a queenbee_redis KEYS "*"
 docker exec -it api-ruches-redis redis-cli -a queenbee_redis LLEN alertes:historique
+docker exec -it api-ruches-redis redis-cli -a queenbee_redis INFO stats
 ```
 
-## 9. Reset complet
+## 11. Reset complet
 
 ```powershell
 docker compose down -v
-docker compose up --build -d
+docker compose up --build -d --remove-orphans
 docker logs -f queenbee-api
 ```

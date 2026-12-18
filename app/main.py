@@ -6,10 +6,10 @@ from fastapi import FastAPI
 
 load_dotenv()
 
-from app.database import init_db
-from app.mongo import fermer_mongo, init_mongo
-from app.redis_client import fermer_redis
-from app.routeurs import alertes, ingestion, inspections, mesures, recoltes, ruches, sites, users
+from app.db.postgres import init_db
+from app.db.mongo import fermer_mongo, init_mongo
+from app.db.redis import fermer_redis
+from app.routeurs import alertes, ingestion, inspections, mesures, recoltes, ruches, securite, sites, users
 
 logging.basicConfig(
     level=logging.INFO,
@@ -41,6 +41,7 @@ app.include_router(recoltes.routeur)
 app.include_router(inspections.routeur)
 app.include_router(mesures.routeur)
 app.include_router(alertes.routeur)
+app.include_router(securite.routeur)
 
 
 @app.get("/", tags=["Système"])

@@ -6,11 +6,11 @@ from pymongo import DESCENDING
 from pymongo.database import Database
 from sqlmodel import Session
 
-from app.coherence import contient_operateur_mongo
-from app.database import get_session
+from app.services.coherence import contient_operateur_mongo
+from app.db.postgres import get_session
 from app.modeles import InspectionInput, InspectionUpdate, RucheTable
-from app.mongo import get_mongo_db
-from app.redis_client import publier_alerte
+from app.db.mongo import get_mongo_db
+from app.db.redis import invalider_synthese_cache, publier_alerte
 
 routeur = APIRouter(tags=["Inspections (MongoDB)"])
 
@@ -70,7 +70,8 @@ def creer_inspection(
         existant = mongo_db.inspections.find_one({"_id": id_doc})
         return {"statut": "deja_recue", "inspection": existant}
 
-    # Publication d'alerte Redis si inspection critique (J3-08)
+    invalider_synthese_cache(ruche.id_site)
+
     if inspection.etat == "critique":
         publier_alerte(
             site=ruche.id_site,

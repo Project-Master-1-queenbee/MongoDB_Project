@@ -6,11 +6,11 @@ from pymongo.database import Database
 from pymongo.errors import DuplicateKeyError
 from sqlmodel import Session, select
 
-from app.coherence import verifier_coherence_mesure
-from app.database import get_session
+from app.services.coherence import verifier_coherence_mesure
+from app.db.postgres import get_session
 from app.modeles import MeasureInput, RucheTable, SiteTable
-from app.mongo import get_mongo_db
-from app.redis_client import enregistrer_derniere_mesure, lire_derniere_mesure
+from app.db.mongo import get_mongo_db
+from app.db.redis import enregistrer_derniere_mesure, lire_derniere_mesure
 
 routeur = APIRouter(prefix="/measures", tags=["Mesures (MongoDB)"])
 
